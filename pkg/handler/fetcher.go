@@ -3,11 +3,13 @@ package handler
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"github.com/wader/goutubedl"
 	"google.golang.org/api/option"
 	youtubeapi "google.golang.org/api/youtube/v3"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -175,15 +177,70 @@ func playlistItemsList(service *youtubeapi.Service, part []string, playlistId st
 	return response
 }
 
+// originalAudioFormatIDs 解析 yt-dlp 输出的原始 JSON，找出“原声”音轨的格式 ID。
+//
+// YouTube 会给部分视频加上 AI 自动配音（如英语），这时同一个视频会有多条音轨，
+// 格式 ID 形如 249-0（英语配音）、249-1（中文原声）。yt-dlp 用 language_preference
+// 标记音轨：原声为 10，默认音轨为 5，其他为 -1 等。这里取 language_preference 最高的那些格式。
+// 只有一种音轨（或无法解析）时返回 nil，表示不需要按语言过滤。
+func originalAudioFormatIDs(rawJSON []byte) map[string]bool {
+	if len(rawJSON) == 0 {
+		return nil
+	}
+	var info struct {
+		Formats []struct {
+			FormatID           string   `json:"format_id"`
+			VCodec             string   `json:"vcodec"`
+			ACodec             string   `json:"acodec"`
+			Language           string   `json:"language"`
+			LanguagePreference *float64 `json:"language_preference"`
+		} `json:"formats"`
+	}
+	if err := json.Unmarshal(rawJSON, &info); err != nil {
+		log.Warnf("parse yt-dlp raw json error: %v", err)
+		return nil
+	}
+
+	languages := make(map[string]bool)
+	best := math.Inf(-1)
+	for _, f := range info.Formats {
+		if !isAudioOnly(f.VCodec, f.ACodec) || f.LanguagePreference == nil {
+			continue
+		}
+		languages[f.Language] = true
+		best = math.Max(best, *f.LanguagePreference)
+	}
+	if len(languages) <= 1 {
+		return nil
+	}
+
+	ids := make(map[string]bool)
+	for _, f := range info.Formats {
+		if isAudioOnly(f.VCodec, f.ACodec) && f.LanguagePreference != nil && *f.LanguagePreference == best {
+			ids[f.FormatID] = true
+		}
+	}
+	log.Infof("multiple audio languages found %v, keep original track formats: %v", languages, ids)
+	return ids
+}
+
+// isAudioOnly 判断是否为纯音频格式：无视频编解码器，且有音频编解码器
+func isAudioOnly(vcodec, acodec string) bool {
+	return (vcodec == "none" || vcodec == "") && acodec != "none" && acodec != ""
+}
+
 // retrieveAudioFormatIDs 从 goutubedl 返回的格式列表中筛选纯音频格式，
-// 按文件大小升序排列，返回格式 ID 列表（最小尺寸优先）
-func retrieveAudioFormatIDs(formats []goutubedl.Format) []string {
+// 按文件大小升序排列，返回格式 ID 列表（最小尺寸优先）。
+// allowed 不为空时，只保留其中的格式（用于排除 AI 自动配音音轨，见 originalAudioFormatIDs）。
+func retrieveAudioFormatIDs(formats []goutubedl.Format, allowed map[string]bool) []string {
 	var audioFormats []AudioFormatInfo
 	for _, f := range formats {
-		log.Debugf("FormatID:%s, Ext:%s, ACodec:%s, VCodec:%s, ABR:%.0f, FPS:%.0f, Filesize:%.0f, FilesizeApprox:%.0f",
-			f.FormatID, f.Ext, f.ACodec, f.VCodec, f.ABR, f.FPS, f.Filesize, f.FilesizeApprox)
-		// 筛选纯音频格式：无视频编解码器，且有音频编解码器
-		if (f.VCodec == "none" || f.VCodec == "") && f.ACodec != "none" && f.ACodec != "" {
+		log.Debugf("FormatID:%s, Ext:%s, ACodec:%s, VCodec:%s, ABR:%.0f, FPS:%.0f, Filesize:%.0f, FilesizeApprox:%.0f, Note:%s",
+			f.FormatID, f.Ext, f.ACodec, f.VCodec, f.ABR, f.FPS, f.Filesize, f.FilesizeApprox, f.FormatNote)
+		if len(allowed) > 0 && !allowed[f.FormatID] {
+			continue
+		}
+		if isAudioOnly(f.VCodec, f.ACodec) {
 			filesize := f.Filesize
 			if filesize == 0 {
 				filesize = f.FilesizeApprox
@@ -273,7 +330,7 @@ func DownloadYouTubeAudioToPath(delivery *Delivery) (Parcel, error) {
 	}
 
 	// 从 goutubedl 获取的格式列表中筛选音频格式
-	formatIDs := retrieveAudioFormatIDs(result.Info.Formats)
+	formatIDs := retrieveAudioFormatIDs(result.Info.Formats, originalAudioFormatIDs(result.RawJSON))
 	log.Infof("found %d audio format(s) for url: %s", len(formatIDs), delivery.Parcel.Url)
 
 	var downloadedResult *goutubedl.DownloadResult
@@ -290,7 +347,8 @@ func DownloadYouTubeAudioToPath(delivery *Delivery) (Parcel, error) {
 	// Fallback：如果所有格式都失败，让 yt-dlp 选择最小体积的音频
 	if err != nil {
 		log.Warnf("all format IDs failed, falling back to yt-dlp worstaudio mode for url: %s", delivery.Parcel.Url)
-		downloadedResult, err = result.Download(context.Background(), "worstaudio")
+		// 有多音轨时优先原声（format_note 含 original），否则退回任意最小音频
+		downloadedResult, err = result.Download(context.Background(), "worstaudio[format_note*=original]/worstaudio")
 	}
 
 	if err != nil {

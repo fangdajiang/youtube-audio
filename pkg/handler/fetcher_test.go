@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"github.com/stretchr/testify/require"
 	"github.com/wader/goutubedl"
 	"math/rand"
@@ -108,11 +109,51 @@ func TestRetrieveAudioFormatIDs(t *testing.T) {
 	result, err := goutubedl.New(context.Background(), "https://www.youtube.com/watch?v=Y-EX1u34E2M", goutubedl.Options{})
 	r.NoError(err)
 
-	formatIDs := retrieveAudioFormatIDs(result.Info.Formats)
+	formatIDs := retrieveAudioFormatIDs(result.Info.Formats, originalAudioFormatIDs(result.RawJSON))
 	r.True(len(formatIDs) > 0, "应至少找到一个音频格式")
 	for _, id := range formatIDs {
 		log.Debugf("audio formatID: %s", id)
 	}
+}
+
+// 模拟有 AI 英语自动配音的中文视频（取自 PSUfeZTqenQ 的真实格式数据）：
+// 英语配音 249-0 体积最小，但应选中文原声 249-1
+const multiAudioTrackJSON = `{"formats":[
+{"format_id":"139-drc","vcodec":"none","acodec":"mp4a.40.5","language":"zh-Hant","language_preference":10,"filesize":22927425,"format_note":"Chinese (Traditional) original, low, DRC"},
+{"format_id":"249-drc","vcodec":"none","acodec":"opus","language":"zh-Hant","language_preference":10,"filesize":22727737,"format_note":"Chinese (Traditional) original, low, DRC"},
+{"format_id":"139-0","vcodec":"none","acodec":"mp4a.40.5","language":"en-US","language_preference":5,"filesize":22927834,"format_note":"English (US) (default), low"},
+{"format_id":"139-1","vcodec":"none","acodec":"mp4a.40.5","language":"zh-Hant","language_preference":10,"filesize":22927425,"format_note":"Chinese (Traditional) original, low"},
+{"format_id":"249-0","vcodec":"none","acodec":"opus","language":"en-US","language_preference":5,"filesize":21382435,"format_note":"English (US) (default), low"},
+{"format_id":"249-1","vcodec":"none","acodec":"opus","language":"zh-Hant","language_preference":10,"filesize":22713901,"format_note":"Chinese (Traditional) original, low"},
+{"format_id":"18","vcodec":"avc1","acodec":"mp4a.40.2","language":"zh-Hant","language_preference":10,"filesize":1000}
+]}`
+
+func TestRetrieveAudioFormatIDsSkipsDubbedTrack(t *testing.T) {
+	r := require.New(t)
+
+	var info struct {
+		Formats []goutubedl.Format `json:"formats"`
+	}
+	r.NoError(json.Unmarshal([]byte(multiAudioTrackJSON), &info))
+
+	// 不过滤时，体积最小的英语配音排第一（这就是之前拉到英语音频的原因）
+	r.Equal("249-0", retrieveAudioFormatIDs(info.Formats, nil)[0])
+
+	allowed := originalAudioFormatIDs([]byte(multiAudioTrackJSON))
+	r.Equal(map[string]bool{"139-drc": true, "249-drc": true, "139-1": true, "249-1": true}, allowed)
+	ids := retrieveAudioFormatIDs(info.Formats, allowed)
+	r.Equal("249-1", ids[0], "应优先选体积最小的中文原声")
+	r.ElementsMatch([]string{"249-1", "249-drc", "139-1", "139-drc"}, ids)
+}
+
+func TestOriginalAudioFormatIDsSingleTrack(t *testing.T) {
+	r := require.New(t)
+	single := `{"formats":[
+{"format_id":"139","vcodec":"none","acodec":"mp4a.40.5","language_preference":-1},
+{"format_id":"249","vcodec":"none","acodec":"opus","language_preference":-1}]}`
+	r.Nil(originalAudioFormatIDs([]byte(single)))
+	r.Nil(originalAudioFormatIDs(nil))
+	r.Nil(originalAudioFormatIDs([]byte("not json")))
 }
 
 func TestDownloadYouTubeAudioToPath(t *testing.T) {
@@ -144,4 +185,3 @@ func Test_convertToMp3AndFillMetadata(t *testing.T) {
 	log.Debugf("parcel: %v", parcel)
 
 }
-
