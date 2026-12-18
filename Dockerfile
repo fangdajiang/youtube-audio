@@ -13,10 +13,17 @@ ENV CGO_ENABLED=0 \
 
 RUN go build -o /out/ya main.go
 
-FROM fangdajiang/centos:centos7.9.2022.07
+# yt-dlp 解析 YouTube 需要 JS 运行时（默认只启用 deno），见 https://github.com/yt-dlp/yt-dlp/wiki/EJS
+FROM denoland/deno:bin-2.9.9 AS deno
 
-MAINTAINER "fangdajiang@gmail.com"
+FROM debian:bookworm-slim
+
+LABEL maintainer="fangdajiang@gmail.com"
 LABEL description="YouTube 视频转音频"
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates tzdata \
+    && rm -rf /var/lib/apt/lists/*
 
 ENV BOT_TOKEN ${BOT_TOKEN}
 ENV BOT_CHAT_ID ${BOT_CHAT_ID}
@@ -27,12 +34,13 @@ ENV ALICLOUD_SECRET_KEY ${ALICLOUD_SECRET_KEY}
 ENV ALICLOUD_REGION ${ALICLOUD_REGION}
 ENV DOCKER_ID ${DOCKER_ID}
 
-ENV LANG     en_US.UTF-8
-ENV LANGUAGE en_US.UTF-8
-ENV LC_ALL   en_US.UTF-8
-RUN /bin/cp /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
+ENV LANG   C.UTF-8
+ENV LC_ALL C.UTF-8
+ENV TZ     Asia/Shanghai
+RUN ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
     && echo 'Asia/Shanghai' >/etc/timezone
 
+COPY --from=deno /deno /usr/local/bin/deno
 COPY bin/dependency/yt-dlp /usr/local/sbin/
 COPY bin/dependency/ffmpeg /usr/local/sbin/
 COPY bin/dependency/ffprobe /usr/local/sbin/
