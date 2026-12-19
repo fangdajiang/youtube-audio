@@ -45,7 +45,8 @@ YouTube Audio is a Go CLI application that automatically downloads YouTube video
 
 ### External Dependencies
 
-- **yt-dlp**: Video/audio downloading (binary in `bin/dependency/`)
+- **yt-dlp**: Video/audio downloading (binary in `bin/dependency/`, kept up to date on the VPS by `/root/update-yt-dlp.sh`)
+- **deno**: JavaScript runtime yt-dlp needs to solve YouTube's JS challenges; copied into the image from `denoland/deno:bin-<version>` (pinned in the Dockerfile, bump it by hand)
 - **ffmpeg/ffprobe**: Audio conversion and metadata handling (binaries in `bin/dependency/`)
 - **YouTube Data API**: Playlist and video metadata retrieval
 - **Telegram Bot API**: Audio file delivery to channels
@@ -95,16 +96,27 @@ go run main.go run -m latest --log-as-json
 # Build Docker image
 docker build -t youtube-audio:latest -f ./Dockerfile .
 
-# Run with environment variables
-docker run -d \
-  -e BOT_TOKEN=xxx \
-  -e BOT_CHAT_ID=xxx \
-  -e CHAT_ID=xxx \
-  -e YOUTUBE_KEY=xxx \
-  -e ALICLOUD_ACCESS_KEY=xxx \
-  -e ALICLOUD_SECRET_KEY=xxx \
+# Run with environment variables (an env file with BOT_TOKEN, BOT_CHAT_ID, CHAT_ID,
+# YOUTUBE_KEY, ALICLOUD_ACCESS_KEY, ALICLOUD_SECRET_KEY, one KEY=value per line)
+docker run --rm --network host \
+  -v /root/yt-dlp.conf:/etc/yt-dlp.conf:ro \
+  --env-file /root/youtube-audio.env \
   youtube-audio:latest
+
+# Process one video (can be repeated: single mode neither reads nor writes fetch history)
+docker run --rm --network host \
+  -v /root/yt-dlp.conf:/etc/yt-dlp.conf:ro \
+  --env-file /root/youtube-audio.env \
+  --entrypoint /app/ya youtube-audio:latest run -m single https://www.youtube.com/watch?v=xxx
 ```
+
+### Production deployment (VPS)
+
+- Cron runs `/root/youtube-audio.sh` every 3 hours; `/root/update-yt-dlp.sh` (daily) rebuilds the image with the latest yt-dlp and bumps the image tag in `youtube-audio.sh`.
+- YouTube blocks the VPS's own IPs ("Sign in to confirm you're not a bot" / HTTP 403), so yt-dlp goes through Cloudflare WARP in proxy mode (`warp-cli --accept-tos mode proxy`, SOCKS5 on `127.0.0.1:40000`).
+- `/root/yt-dlp.conf` (mounted as `/etc/yt-dlp.conf`, read because goutubedl does not pass `--ignore-config`) holds `--proxy socks5://127.0.0.1:40000`; `--network host` is required so the container can reach the proxy on the host's loopback. Only yt-dlp uses the proxy.
+- `youtube-audio.sh` checks the WARP proxy before each run and reconnects it if needed.
+- If WARP's IPs get blocked too, add `--cookies` to `/root/yt-dlp.conf` (no code change needed).
 
 ## Configuration Management
 
@@ -133,3 +145,5 @@ Required for all operations:
 - Audio quality is configurable via QualityScaleFrom0To9 constant (currently set to "6")
 - History tracking prevents reprocessing videos within 48-hour windows
 - Failed operations trigger warning messages to the Telegram bot chat
+- Some videos carry YouTube's AI auto-dubbed audio tracks (e.g. English on a Chinese video); format IDs like `249-0`/`249-1` are not stable across requests, so the original track is chosen by yt-dlp's `language_preference` (original = 10), see `originalAudioFormatIDs` in `pkg/handler/fetcher.go`
+- Tests in `pkg/handler` load resources from OSS in `init()`, so even the pure-logic tests need valid Alicloud credentials to run cleanly

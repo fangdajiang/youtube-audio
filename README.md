@@ -48,7 +48,11 @@
 ## 运行
 > * Docker
 > ```shell
-> docker run -d -e BOT_TOKEN= -e BOT_CHAT_ID= -e CHAT_ID= -e YOUTUBE_KEY= -e ALICLOUD_ACCESS_KEY= -e ALICLOUD_SECRET_KEY= youtube-audio:latest
+> # youtube-audio.env 每行一个 KEY=value：BOT_TOKEN, BOT_CHAT_ID, CHAT_ID, YOUTUBE_KEY, ALICLOUD_ACCESS_KEY, ALICLOUD_SECRET_KEY
+> # yt-dlp.conf 可写入 --proxy socks5://127.0.0.1:40000 等 yt-dlp 参数（例如经 Cloudflare WARP 代理访问 YouTube）
+> docker run --rm --network host -v $PWD/yt-dlp.conf:/etc/yt-dlp.conf:ro --env-file youtube-audio.env youtube-audio:latest
+> # 单个视频（可重复推送，不读写历史记录）
+> docker run --rm --network host -v $PWD/yt-dlp.conf:/etc/yt-dlp.conf:ro --env-file youtube-audio.env --entrypoint /app/ya youtube-audio:latest run -m single https://www.youtube.com/watch?v=xxx
 > ```
 > * Terraform
 > ```shell
