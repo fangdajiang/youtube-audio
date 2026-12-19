@@ -105,7 +105,7 @@ func ProcessOneVideo(delivery *Delivery) {
 				audioFile.Caption = audioFile.Caption + fmt.Sprintf("%s", err)
 				SendWarningMessage(util.FailedToSendAudioWarningTemplate, audioFile.Caption)
 			} else {
-				reporter.BriefSummary.SuccessfulFetch++
+				reporter.AddSuccessfulFetch()
 			}
 		}
 		if audioFile.FilePath != "" {
@@ -730,19 +730,38 @@ func AssembleDeliveryFromSingleUrl(url string, playlistId string) Delivery {
 }
 
 // resolveArtistAlbum 决定音频的艺术家和专辑：优先用 fetch_base.json 里该播放列表的配置；
-// 没有配置时（单视频模式、未配置的播放列表）用 YouTube 频道名；都没有才用 util.UnknownArtist
+// 没有配置（单视频模式、未配置的播放列表）或配置里某一项为空时，那一项用 YouTube 频道名；
+// 频道名也取不到才用 util.UnknownArtist
 func resolveArtistAlbum(playlistId string, info goutubedl.Info) (string, string) {
-	if artist, album, ok := util.LookupYouTubePlaylistParams(playlistId); ok {
+	artist, album, _ := util.LookupYouTubePlaylistParams(playlistId)
+	artist, album = strings.TrimSpace(artist), strings.TrimSpace(album)
+	if artist != "" && album != "" {
 		return artist, album
 	}
+	fallback := channelName(info)
+	if fallback == "" {
+		log.Warnf("no artist/album for playlist %q and no channel name found, use %s", playlistId, util.UnknownArtist)
+		fallback = util.UnknownArtist
+	} else {
+		log.Infof("no artist/album for playlist %q, use channel name %q", playlistId, fallback)
+	}
+	if artist == "" {
+		artist = fallback
+	}
+	if album == "" {
+		album = fallback
+	}
+	return artist, album
+}
+
+// channelName 依次取频道名、上传者、创作者里第一个非空的
+func channelName(info goutubedl.Info) string {
 	for _, name := range []string{info.Channel, info.Uploader, info.Creator} {
 		if name = strings.TrimSpace(name); name != "" {
-			log.Infof("playlist %q not configured, use channel name %q as artist and album", playlistId, name)
-			return name, name
+			return name
 		}
 	}
-	log.Warnf("playlist %q not configured and no channel name found, use %s", playlistId, util.UnknownArtist)
-	return util.UnknownArtist, util.UnknownArtist
+	return ""
 }
 
 func AssembleDeliveriesFromPlaylists(playlistMetaDataArray []PlaylistMetaData) []Delivery {

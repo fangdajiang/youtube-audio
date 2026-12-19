@@ -41,6 +41,10 @@ ya run -m playlist YOUTUBE_PLAYLIST_URL
 			}
 			os.Exit(1)
 		}
+		if playlistIdFlag != "" && mode != "single" {
+			fmt.Printf("--playlist only works with -m single\n")
+			os.Exit(1)
+		}
 		initSetting()
 		switch mode {
 		case "latest":
@@ -98,25 +102,7 @@ ya run -m playlist YOUTUBE_PLAYLIST_URL
 }
 
 func process(deliveries []handler.Delivery) {
-	var wg sync.WaitGroup
-	var updatedDeliveries []handler.Delivery
-	for i, delivery := range deliveries {
-		log.Debugf("ready to process %v, url: %s", i, delivery.Parcel.Url)
-		if i < len(deliveries)-1 { //have to?
-			wg.Add(1)
-			go func(de handler.Delivery) {
-				log.Debugf("processing video by NEW routine: %v", de)
-				handler.ProcessOneVideo(&de)
-				updatedDeliveries = append(updatedDeliveries, de)
-				wg.Done()
-			}(delivery)
-		} else {
-			log.Debugf("processing video by ORIGINAL routine: %v", delivery)
-			handler.ProcessOneVideo(&delivery)
-			updatedDeliveries = append(updatedDeliveries, delivery)
-			wg.Wait()
-		}
-	}
+	updatedDeliveries := processDeliveries(deliveries, handler.ProcessOneVideo)
 	reporter.EndGeneralStats()
 	handler.SendSummary()
 	for _, delivery := range updatedDeliveries {
@@ -124,6 +110,25 @@ func process(deliveries []handler.Delivery) {
 	}
 	handler.FlushFetchHistory(updatedDeliveries)
 	//util.UploadLog2Oss()
+}
+
+// processDeliveries 为每个 delivery 起一个 goroutine 并发处理，全部结束后按输入顺序返回处理结果。
+// 每个 goroutine 只改自己下标的元素，不用加锁；原先多个 goroutine 同时 append 到同一个切片，
+// 偶尔会丢掉一条结果，推送过的视频没写进历史，下一轮就会重复推送
+func processDeliveries(deliveries []handler.Delivery, processOne func(*handler.Delivery)) []handler.Delivery {
+	updated := make([]handler.Delivery, len(deliveries))
+	copy(updated, deliveries)
+	var wg sync.WaitGroup
+	for i := range updated {
+		wg.Add(1)
+		go func(i int, de *handler.Delivery) {
+			defer wg.Done()
+			log.Debugf("processing video %d: %v", i, *de)
+			processOne(de)
+		}(i, &updated[i])
+	}
+	wg.Wait()
+	return updated
 }
 
 func initSetting() {

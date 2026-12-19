@@ -3,6 +3,7 @@ package handler
 import (
 	"fmt"
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"html"
 	"os"
 	"strconv"
 	"sync"
@@ -68,7 +69,7 @@ func markDelivered(delivery *Delivery) {
 }
 
 func SendWarningMessage(template string, key ...any) {
-	reporter.BriefSummary.FailedFetch++
+	reporter.AddFailedFetch()
 	telegramBot, err := GenerateTelegramBot()
 	if err != nil {
 		log.Errorf("%s", err)
@@ -125,7 +126,7 @@ func (t *TelegramBot) Send(parcel Parcel) error {
 
 	log.Debugf("ready to new audio to channel")
 	audioFile := tgbotapi.NewAudioToChannel(t.ChannelChatId, tgbotapi.FilePath(parcel.FilePath))
-	audioFile.Caption = fmt.Sprintf("<a href=\"%s\">%s</a>", parcel.Url, parcel.Caption)
+	audioFile.Caption = buildAudioCaption(parcel.Url, parcel.Caption)
 	audioFile.ParseMode = "HTML"
 	audioFile.Title = parcel.Caption
 	audioFile.Performer = parcel.Artist
@@ -147,6 +148,12 @@ func (t *TelegramBot) Send(parcel Parcel) error {
 	log.Infof("audio %s has been sent", parcel.FilePath)
 
 	return nil
+}
+
+// buildAudioCaption 生成可点击跳转到视频的 caption。caption 按 HTML 解析，标题里的 <、>、& 等
+// 不转义的话 Telegram 会拒收整条消息，发送失败又不会标记完成，导致这个视频每次运行都重试
+func buildAudioCaption(url string, title string) string {
+	return fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(url), html.EscapeString(title))
 }
 
 func (t *TelegramBot) SendToBot(template string, key ...any) {

@@ -3,8 +3,10 @@ package util
 import (
 	mapset "github.com/deckarep/golang-set"
 	"github.com/stretchr/testify/require"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 	"youtube-audio/pkg/util/log"
 	"youtube-audio/pkg/util/myio"
 	"youtube-audio/pkg/util/resource"
@@ -25,12 +27,15 @@ func TestGetLocalDateTime(t *testing.T) {
 func TestFilenamifyMediaTitle(t *testing.T) {
 	r := require.New(t)
 
-	mediaTitle := "中文abc/标题\\_123!_def`_gh'_done #shorts"
+	// 非法字符（/、\、#）换成 _，连续的替换字符合并成一个，空格去掉
+	// （原先断言结果比原标题长，前提不成立：替换和去空格只会让它变短或不变）
+	r.Equal("中文abc_标题_123!_def`_gh'_done_shorts", FilenamifyMediaTitle("中文abc/标题\\_123!_def`_gh'_done #shorts"))
 
-	namifiedMediaTitle := FilenamifyMediaTitle(mediaTitle)
-	r.Greater(len(namifiedMediaTitle), len(mediaTitle))
-	log.Debugf("mediaTitle: %v", len(mediaTitle))
-	log.Debugf("namifiedMediaTitle: %v", len(namifiedMediaTitle))
+	// 超长标题按字节截断到 FilenameMaxBytesLength 以内，且不截断在多字节字符中间
+	long := FilenamifyMediaTitle(strings.Repeat("中文标题", 30))
+	r.LessOrEqual(len(long), FilenameMaxBytesLength)
+	r.True(utf8.ValidString(long))
+	r.NotEmpty(long)
 }
 
 func TestFileExists(t *testing.T) {
