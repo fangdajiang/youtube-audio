@@ -102,6 +102,11 @@ func IsAudioValid(parcel Parcel) (bool, string) {
 		log.Warnf("downloaded file size(%v) is not BIG enough(>= 1024B): %s", audioFileInfo.Size(), parcel.FilePath)
 		return false, util.InvalidFileSizeWarningTemplate
 	}
+	// too large? 缩略图随同一个请求上传，要一起算
+	if audioFileInfo.Size() > maxMp3FileBytes(len(parcel.ThumbnailBytes)) {
+		log.Warnf("audio file size(%v) exceeds telegram upload limit: %s", audioFileInfo.Size(), parcel.FilePath)
+		return false, util.AudioTooLargeWarningTemplate
+	}
 	return true, ""
 }
 

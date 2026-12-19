@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/wader/goutubedl"
 	"google.golang.org/api/option"
@@ -76,19 +77,30 @@ func ProcessOneVideo(delivery *Delivery) {
 	if !delivery.Done {
 		audioFile, err := fetchAudio(delivery)
 		if err != nil {
+			if errors.Is(err, ErrAudioTooLarge) {
+				giveUp(delivery, err)
+				return
+			}
 			log.Warnf("Failed to download audio url %s from YouTube, error: %v", delivery.Parcel.Url, err)
 			SendWarningMessage(util.FailedToFetchAudioWarningTemplate, err.Error())
 			return
 		}
 		if v, template := IsAudioValid(audioFile); v == false {
 			log.Warnf("Downloaded file from YouTube %s is NOT valid: %s", delivery.Parcel.Url, template)
-			SendWarningMessage(template, audioFile.FilePath)
+			if template == util.AudioTooLargeWarningTemplate {
+				giveUp(delivery, fmt.Errorf("%w: %s", ErrAudioTooLarge, audioFile.FilePath))
+			} else {
+				SendWarningMessage(template, audioFile.FilePath)
+			}
+			io2.Cleanup(audioFile.FilePath)
 			return
 		} else {
 			delivery.Parcel = audioFile
 			err = SendAudio(delivery)
 
-			if err != nil {
+			if isEntityTooLargeError(err) {
+				giveUp(delivery, err)
+			} else if err != nil {
 				log.Warnf("Failed to send file %s to telegram channel, error: %v", audioFile.FilePath, err)
 				audioFile.Caption = audioFile.Caption + fmt.Sprintf("%s", err)
 				SendWarningMessage(util.FailedToSendAudioWarningTemplate, audioFile.Caption)
@@ -104,6 +116,14 @@ func ProcessOneVideo(delivery *Delivery) {
 		log.Infof("the state of this delivery %v is DONE, no more process", delivery)
 	}
 	fmt.Println()
+}
+
+// giveUp 处理重试也不可能成功的视频（如超过 Telegram 上传上限）：告警一次，并标记为已处理，
+// 写入历史的 last_fetch，之后的运行不再重复下载
+func giveUp(delivery *Delivery, reason error) {
+	log.Warnf("give up %s, will not retry: %v", delivery.Parcel.Url, reason)
+	SendWarningMessage(util.GaveUpAudioWarningTemplate, delivery.Parcel.Url, reason)
+	markDelivered(delivery)
 }
 
 func fetchAudio(delivery *Delivery) (Parcel, error) {
@@ -382,6 +402,22 @@ func DownloadYouTubeAudioToPath(delivery *Delivery) (Parcel, error) {
 
 	return parcel, nil
 }
+
+// runFfmpeg 执行 ffmpeg，失败时把 stderr 记入日志
+func runFfmpeg(args []string) error {
+	cmd := exec.Command("ffmpeg", args...)
+	fullCommand := strings.Join(cmd.Args, " ")
+	log.Printf("Executing command: %s", fullCommand)
+
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		log.Errorf("ffmpeg error: %s, stderr: %s", err, stderr.String())
+		return fmt.Errorf("ffmpeg error: %s, command: %s", err, fullCommand)
+	}
+	return nil
+}
+
 func convertToMp3AndFillMetadata(parcel Parcel) (Parcel, error) {
 	// 生成新的文件路径，使用.mp3作为扩展名
 	originalFilePath := parcel.FilePath
@@ -412,46 +448,69 @@ func convertToMp3AndFillMetadata(parcel Parcel) (Parcel, error) {
 		}
 	}
 
-	// 构建ffmpeg命令
-	args := []string{"-y", "-i", parcel.FilePath}
-	baseMetadata := []string{
-		"-metadata", "artist=" + parcel.Artist,
-		"-metadata", "title=" + util.FilenamifyMediaTitle(parcel.Caption),
-		"-metadata", "album=" + parcel.Album,
-		"-id3v2_version", "3",
-	}
-	if coverTempPath != "" {
-		args = append(args,
-			"-i", coverTempPath,
-			"-map", "0:a",
-			"-map", "1:v",
-			"-codec:a", "libmp3lame",
-			"-qscale:a", QualityScaleFrom0To9,
-			"-codec:v", "png",
-			"-disposition:v:0", "attached_pic",
-			"-metadata:s:v", "title=Album cover",
-			"-metadata:s:v", "comment=Cover (front)",
-		)
-	} else {
-		args = append(args,
-			"-codec:a", "libmp3lame",
-			"-qscale:a", QualityScaleFrom0To9,
+	// 构建ffmpeg命令；音频编码参数由 mp3AudioArgs 按时长选择，保证结果能通过 Telegram 的上传上限
+	buildArgs := func(audioArgs []string) []string {
+		args := []string{"-y", "-i", parcel.FilePath}
+		if coverTempPath != "" {
+			args = append(args, "-i", coverTempPath, "-map", "0:a", "-map", "1:v")
+		}
+		args = append(args, audioArgs...)
+		if coverTempPath != "" {
+			args = append(args,
+				"-codec:v", "png",
+				"-disposition:v:0", "attached_pic",
+				"-metadata:s:v", "title=Album cover",
+				"-metadata:s:v", "comment=Cover (front)",
+			)
+		}
+		return append(args,
+			"-metadata", "artist="+parcel.Artist,
+			"-metadata", "title="+util.FilenamifyMediaTitle(parcel.Caption),
+			"-metadata", "album="+parcel.Album,
+			"-id3v2_version", "3",
+			newFilePath,
 		)
 	}
-	args = append(args, baseMetadata...)
-	args = append(args, newFilePath)
 
-	cmd := exec.Command("ffmpeg", args...)
-
-	fullCommand := strings.Join(cmd.Args, " ")
-	log.Printf("Executing command: %s", fullCommand)
-
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		log.Errorf("ffmpeg error: %s, stderr: %s", err, stderr.String())
-		_ = os.Remove(newFilePath)
-		return parcel, fmt.Errorf("ffmpeg error: %s, command: %s", err, fullCommand)
+	allowedFileBytes := maxMp3FileBytes(len(parcel.ThumbnailBytes))
+	// 封面也会嵌进 mp3，先按缩略图大小从音频预算里扣掉；实际偏差由转码后的大小检查兜底
+	budget := allowedFileBytes - int64(len(parcel.ThumbnailBytes))
+	capKbps := 0
+	for attempt := 1; ; attempt++ {
+		audioArgs, kbps, err := mp3AudioArgs(parcel.Duration, budget, capKbps)
+		if err != nil {
+			_ = os.Remove(newFilePath)
+			return parcel, fmt.Errorf("%w, url: %s", err, parcel.Url)
+		}
+		if err := runFfmpeg(buildArgs(audioArgs)); err != nil {
+			_ = os.Remove(newFilePath)
+			return parcel, err
+		}
+		fileInfo, err := os.Stat(newFilePath)
+		if err != nil {
+			_ = os.Remove(newFilePath)
+			return parcel, fmt.Errorf("stat converted file error: %w", err)
+		}
+		size := fileInfo.Size()
+		log.Infof("mp3 converted, attempt %d, audio args %v, duration %.0fs, size %d bytes, allowed %d bytes",
+			attempt, audioArgs, parcel.Duration, size, allowedFileBytes)
+		if size <= allowedFileBytes {
+			parcel.FilesizeApprox = float64(size)
+			break
+		}
+		if attempt >= maxEncodeAttempts || parcel.Duration <= 0 {
+			_ = os.Remove(newFilePath)
+			return parcel, fmt.Errorf("%w: %d bytes after %d attempt(s), allowed %d bytes, url: %s",
+				ErrAudioTooLarge, size, attempt, allowedFileBytes, parcel.Url)
+		}
+		if kbps > 0 {
+			// CBR 的码率是确定的，仍然偏大说明封面等开销估少了：按比例缩小预算，并且码率要再降一档
+			budget = int64(float64(budget) * float64(allowedFileBytes) / float64(size))
+			capKbps = kbps
+		} else {
+			// VBR 的实际码率比估计的高：改用 CBR，码率由预算决定，且低于这次的实际码率
+			capKbps = int(float64(size) * 8 / 1000 / parcel.Duration)
+		}
 	}
 
 	ffprobeCmd := exec.Command("ffprobe", "-show_format", newFilePath)
@@ -466,12 +525,6 @@ func convertToMp3AndFillMetadata(parcel Parcel) (Parcel, error) {
 	parcel.FilePath = newFilePath
 	if err := os.Remove(originalFilePath); err != nil && !os.IsNotExist(err) {
 		log.Warnf("remove original media error: %v", err)
-	}
-	fileInfo, err := os.Stat(newFilePath)
-	if err != nil {
-		log.Warnf("stat converted file error: %v", err)
-	} else {
-		parcel.FilesizeApprox = float64(fileInfo.Size())
 	}
 	log.Printf("ffmpeg command executed successfully, new file: %s", parcel.FilePath)
 

@@ -141,7 +141,7 @@ Required for all operations:
 
 - The application uses goroutines for concurrent video processing
 - ffmpeg conversion includes metadata tagging (artist, title, album)
-- Telegram file size limit (50MB) is enforced during processing
+- Telegram Bot API's 50MB upload limit is enforced during processing: the mp3 bitrate is chosen from the video duration (`mp3AudioArgs` in `pkg/handler/audio_size.go`: VBR q6 when it fits, otherwise CBR down to 16k, mono at 64k and below), the result is size-checked and re-encoded lower if needed; audio that still cannot fit is given up (one warning, marked done in history) instead of being retried every run
 - Audio quality is configurable via QualityScaleFrom0To9 constant (currently set to "6")
 - History tracking prevents reprocessing videos within 48-hour windows
 - Failed operations trigger warning messages to the Telegram bot chat

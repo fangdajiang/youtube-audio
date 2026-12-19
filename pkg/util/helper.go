@@ -28,6 +28,8 @@ const (
 	FileNotExistWarningTemplate           string = "FILE NOT EXIST: *%s*"
 	EmptyFilePathWarningTemplate          string = "EMPTY FILE PATH: *%s*"
 	InvalidFileSizeWarningTemplate        string = "INVALID FILE SIZE: *%s*"
+	AudioTooLargeWarningTemplate          string = "AUDIO TOO LARGE: *%s*"
+	GaveUpAudioWarningTemplate            string = "GAVE UP AUDIO %s, WILL NOT RETRY: %v"
 )
 
 var YouTubePart = []string{"snippet"}
