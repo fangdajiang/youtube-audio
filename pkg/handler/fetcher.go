@@ -329,11 +329,12 @@ func DownloadYouTubeAudioToPath(delivery *Delivery) (Parcel, error) {
 	}
 	log.Debugf("ext: %s, parcelFilePath: %s, thumbnailBytes: %v, result.Info.ACodec: %s",
 		fileExtension, parcelFilePath, len(thumbnailBytes), result.Info.ACodec)
+	artist, album := resolveArtistAlbum(delivery.PlaylistId, result.Info)
 	parcel = GenerateParcel(
 		parcelFilePath,
 		result.Info.Title,
-		util.GetYouTubePlaylistArtist(delivery.PlaylistId),
-		util.GetYouTubePlaylistAlbum(delivery.PlaylistId),
+		artist,
+		album,
 		delivery.Parcel.Url,
 		result.Info.Duration,
 		thumbnailBytes,
@@ -721,9 +722,27 @@ func GetYouTubeVideosFromPlaylists() []PlaylistMetaData {
 	return playlistMetaDataArray
 }
 
-func AssembleDeliveryFromSingleUrl(url string) Delivery {
+// AssembleDeliveryFromSingleUrl 组装单视频模式的 delivery。playlistId 可为空，
+// 只用来在 fetch_base.json 里查 artist/album（单视频模式不读写历史，不影响去重）
+func AssembleDeliveryFromSingleUrl(url string, playlistId string) Delivery {
 	parcel := Parcel{Url: url}
-	return Delivery{Parcel: parcel}
+	return Delivery{Parcel: parcel, PlaylistId: playlistId}
+}
+
+// resolveArtistAlbum 决定音频的艺术家和专辑：优先用 fetch_base.json 里该播放列表的配置；
+// 没有配置时（单视频模式、未配置的播放列表）用 YouTube 频道名；都没有才用 util.UnknownArtist
+func resolveArtistAlbum(playlistId string, info goutubedl.Info) (string, string) {
+	if artist, album, ok := util.LookupYouTubePlaylistParams(playlistId); ok {
+		return artist, album
+	}
+	for _, name := range []string{info.Channel, info.Uploader, info.Creator} {
+		if name = strings.TrimSpace(name); name != "" {
+			log.Infof("playlist %q not configured, use channel name %q as artist and album", playlistId, name)
+			return name, name
+		}
+	}
+	log.Warnf("playlist %q not configured and no channel name found, use %s", playlistId, util.UnknownArtist)
+	return util.UnknownArtist, util.UnknownArtist
 }
 
 func AssembleDeliveriesFromPlaylists(playlistMetaDataArray []PlaylistMetaData) []Delivery {

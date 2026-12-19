@@ -19,7 +19,8 @@ const (
 )
 
 var (
-	mode string
+	mode           string
+	playlistIdFlag string
 )
 
 var RunCmd = &cobra.Command{
@@ -28,6 +29,7 @@ var RunCmd = &cobra.Command{
 	Example: `
 # Start to process YouTube Playlists.
 ya run -m single YOUTUBE_URL
+ya run -m single YOUTUBE_URL --playlist PLAYLIST_ID
 ya run -m latest
 ya run -m playlist YOUTUBE_PLAYLIST_URL
 `,
@@ -75,15 +77,20 @@ ya run -m playlist YOUTUBE_PLAYLIST_URL
 				fmt.Printf("YouTube Url Not Specified\n")
 				os.Exit(1)
 			}
-			url := args[0]
-			if strings.HasPrefix(url, util.GetYouTubeFetchBase().PrefixUrl) {
-				de := handler.AssembleDeliveryFromSingleUrl(url)
-				log.Infof("processing one SINGLE url: %v", de)
-				handler.ProcessOneVideo(&de)
-			} else {
+			videoId, listId, ok := util.ParseYouTubeVideoUrl(args[0])
+			if !ok {
 				fmt.Printf("Invalid YouTube Url Format\n")
 				os.Exit(1)
 			}
+			// artist/album 优先取 --playlist 指定的播放列表配置，其次取链接里的 list 参数，都没有配置时用频道名
+			playlistId := playlistIdFlag
+			if playlistId == "" {
+				playlistId = listId
+			}
+			// 规范成 watch?v=ID，去掉 list、t 等参数，标题链接更干净
+			de := handler.AssembleDeliveryFromSingleUrl(util.MakeYouTubeRawUrl(videoId), playlistId)
+			log.Infof("processing one SINGLE url: %v", de)
+			handler.ProcessOneVideo(&de)
 		default:
 			os.Exit(1)
 		}
@@ -129,6 +136,7 @@ func initSetting() {
 
 func init() {
 	RunCmd.Flags().StringVarP(&mode, "mode", "m", "", "Mode for running: latest or single or playlist.")
+	RunCmd.Flags().StringVarP(&playlistIdFlag, "playlist", "p", "", "Single mode only: use artist/album of this playlist from fetch_base.json (defaults to the url's list parameter; falls back to the YouTube channel name).")
 	RunCmd.Flags().BoolP("help", "h", false, "Print this help message.")
 	_ = RunCmd.MarkFlagRequired("mode")
 	RootCmd.AddCommand(RunCmd)

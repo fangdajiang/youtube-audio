@@ -51,7 +51,8 @@
 > # youtube-audio.env 每行一个 KEY=value：BOT_TOKEN, BOT_CHAT_ID, CHAT_ID, YOUTUBE_KEY, ALICLOUD_ACCESS_KEY, ALICLOUD_SECRET_KEY
 > # yt-dlp.conf 可写入 --proxy socks5://127.0.0.1:40000 等 yt-dlp 参数（例如经 Cloudflare WARP 代理访问 YouTube）
 > docker run --rm --network host -v $PWD/yt-dlp.conf:/etc/yt-dlp.conf:ro --env-file youtube-audio.env youtube-audio:latest
-> # 单个视频（可重复推送，不读写历史记录）
+> # 单个视频（可重复推送，不读写历史记录）。支持 watch?v=、youtu.be/、/shorts/ 链接；
+> # 艺术家/专辑取 --playlist（或链接里 list= 参数）在 fetch_base.json 中的配置，没有配置时用 YouTube 频道名
 > docker run --rm --network host -v $PWD/yt-dlp.conf:/etc/yt-dlp.conf:ro --env-file youtube-audio.env --entrypoint /app/ya youtube-audio:latest run -m single https://www.youtube.com/watch?v=xxx
 > ```
 > * Terraform

@@ -81,8 +81,11 @@ go test ./pkg/util/
 # Process latest videos from configured playlists
 go run main.go run -m latest
 
-# Process single YouTube video
+# Process single YouTube video (watch?v=, youtu.be/, /shorts/, /live/ links are accepted)
 go run main.go run -m single https://www.youtube.com/watch?v=xxx
+# Artist/album come from fetch_base.json for --playlist (or the link's list= parameter),
+# otherwise from the YouTube channel name
+go run main.go run -m single https://www.youtube.com/watch?v=xxx --playlist PLxxx
 
 # Process entire playlist
 go run main.go run -m playlist https://www.youtube.com/playlist?list=xxx
@@ -103,7 +106,8 @@ docker run --rm --network host \
   --env-file /root/youtube-audio.env \
   youtube-audio:latest
 
-# Process one video (can be repeated: single mode neither reads nor writes fetch history)
+# Process one video (can be repeated: single mode neither reads nor writes fetch history;
+# add --playlist PLxxx to use that playlist's artist/album from fetch_base.json)
 docker run --rm --network host \
   -v /root/yt-dlp.conf:/etc/yt-dlp.conf:ro \
   --env-file /root/youtube-audio.env \

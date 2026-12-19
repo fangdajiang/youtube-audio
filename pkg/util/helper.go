@@ -103,6 +103,23 @@ func GetYouTubePlaylistMaxResultsCount(playlistId string) int64 {
 	}
 	return YouTubeDefaultMaxResults
 }
+
+// UnknownArtist 是查不到艺术家/专辑时的兜底值
+const UnknownArtist = "UNKNOWN ARTIST"
+
+// LookupYouTubePlaylistParams 在 fetch_base.json 的 params 里查找播放列表的 artist/album，找不到时 ok 为 false
+func LookupYouTubePlaylistParams(playlistId string) (artist string, album string, ok bool) {
+	if playlistId == "" {
+		return "", "", false
+	}
+	for _, scope := range GetYouTubeFetchBase().Params {
+		if scope.Id == playlistId {
+			return scope.Artist, scope.Album, true
+		}
+	}
+	return "", "", false
+}
+
 func GetYouTubePlaylistArtist(playlistId string) string {
 	return GetYouTubePlaylistField(playlistId, "Artist")
 }
@@ -124,7 +141,7 @@ func GetYouTubePlaylistField(playlistId string, field string) string {
 	if youtube.Owner == "" {
 		log.Errorf("getting youtube playlist field from json error, scopes:%v", youtube.Params)
 	}
-	return "UNKNOWN ARTIST"
+	return UnknownArtist
 }
 
 func GetLocalDateTime(formattedDateTime string) string {
