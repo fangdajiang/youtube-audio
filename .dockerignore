@@ -1,0 +1,11 @@
+# 构建上下文里不需要的文件（bin/dependency 不能排除：运行镜像要从中复制 yt-dlp/ffmpeg/ffprobe）
+.git
+.idea
+.vscode
+.claude
+logs
+*.log
+*.bak
+*.bak.*
+.env
+.env.*

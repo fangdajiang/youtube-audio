@@ -1,4 +1,4 @@
-FROM golang:1.25 as builder
+FROM golang:1.25 AS builder
 
 WORKDIR /src
 
@@ -16,7 +16,7 @@ RUN go build -o /out/ya main.go
 # yt-dlp 解析 YouTube 需要 JS 运行时（默认只启用 deno），见 https://github.com/yt-dlp/yt-dlp/wiki/EJS
 FROM denoland/deno:bin-2.9.9 AS deno
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 
 LABEL maintainer="fangdajiang@gmail.com"
 LABEL description="YouTube 视频转音频"
@@ -34,9 +34,9 @@ ENV ALICLOUD_SECRET_KEY ${ALICLOUD_SECRET_KEY}
 ENV ALICLOUD_REGION ${ALICLOUD_REGION}
 ENV DOCKER_ID ${DOCKER_ID}
 
-ENV LANG   C.UTF-8
-ENV LC_ALL C.UTF-8
-ENV TZ     Asia/Shanghai
+ENV LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    TZ=Asia/Shanghai
 RUN ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
     && echo 'Asia/Shanghai' >/etc/timezone
 
