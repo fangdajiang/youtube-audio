@@ -180,9 +180,10 @@ func playlistItemsList(service *youtubeapi.Service, part []string, playlistId st
 // originalAudioFormatIDs 解析 yt-dlp 输出的原始 JSON，找出“原声”音轨的格式 ID。
 //
 // YouTube 会给部分视频加上 AI 自动配音（如英语），这时同一个视频会有多条音轨，
-// 格式 ID 形如 249-0（英语配音）、249-1（中文原声）。yt-dlp 用 language_preference
-// 标记音轨：原声为 10，默认音轨为 5，其他为 -1 等。这里取 language_preference 最高的那些格式。
-// 只有一种音轨（或无法解析）时返回 nil，表示不需要按语言过滤。
+// 格式 ID 形如 249-0、249-1、249-2……，但编号和语言的对应关系每次请求都可能不同，不能按编号判断。
+// yt-dlp 用 language_preference 标记音轨：原声为 10，默认音轨为 5，口述音轨为 -10，其他为 -1。
+// 这里只要各音轨的 language_preference 不全相同，就只保留最高的那些格式（即原声）；
+// 全部相同（单音轨）或无法解析时返回 nil，表示不需要过滤。
 func originalAudioFormatIDs(rawJSON []byte) map[string]bool {
 	if len(rawJSON) == 0 {
 		return nil
@@ -202,15 +203,17 @@ func originalAudioFormatIDs(rawJSON []byte) map[string]bool {
 	}
 
 	languages := make(map[string]bool)
+	preferences := make(map[float64]bool)
 	best := math.Inf(-1)
 	for _, f := range info.Formats {
 		if !isAudioOnly(f.VCodec, f.ACodec) || f.LanguagePreference == nil {
 			continue
 		}
 		languages[f.Language] = true
+		preferences[*f.LanguagePreference] = true
 		best = math.Max(best, *f.LanguagePreference)
 	}
-	if len(languages) <= 1 {
+	if len(preferences) <= 1 {
 		return nil
 	}
 
@@ -220,7 +223,7 @@ func originalAudioFormatIDs(rawJSON []byte) map[string]bool {
 			ids[f.FormatID] = true
 		}
 	}
-	log.Infof("multiple audio languages found %v, keep original track formats: %v", languages, ids)
+	log.Infof("multiple audio tracks found (languages %v), keep original track formats: %v", languages, ids)
 	return ids
 }
 
@@ -229,10 +232,26 @@ func isAudioOnly(vcodec, acodec string) bool {
 	return (vcodec == "none" || vcodec == "") && acodec != "none" && acodec != ""
 }
 
+// estimatedSize 返回用于排序的文件大小（字节）：优先用 filesize、filesize_approx，
+// 都没有时用平均比特率 × 时长估算；仍无法估算时返回 +Inf，排到最后。
+func (af AudioFormatInfo) estimatedSize(durationSecs float64) float64 {
+	switch {
+	case af.Filesize > 0:
+		return af.Filesize
+	case af.FilesizeApprox > 0:
+		return af.FilesizeApprox
+	case af.ABR > 0 && durationSecs > 0:
+		return af.ABR * 1000 / 8 * durationSecs // ABR 单位是 KBit/s
+	default:
+		return math.Inf(1)
+	}
+}
+
 // retrieveAudioFormatIDs 从 goutubedl 返回的格式列表中筛选纯音频格式，
 // 按文件大小升序排列，返回格式 ID 列表（最小尺寸优先）。
 // allowed 不为空时，只保留其中的格式（用于排除 AI 自动配音音轨，见 originalAudioFormatIDs）。
-func retrieveAudioFormatIDs(formats []goutubedl.Format, allowed map[string]bool) []string {
+// durationSecs 是视频时长，用于在缺少文件大小时按比特率估算。
+func retrieveAudioFormatIDs(formats []goutubedl.Format, allowed map[string]bool, durationSecs float64) []string {
 	var audioFormats []AudioFormatInfo
 	for _, f := range formats {
 		log.Debugf("FormatID:%s, Ext:%s, ACodec:%s, VCodec:%s, ABR:%.0f, FPS:%.0f, Filesize:%.0f, FilesizeApprox:%.0f, Note:%s",
@@ -241,10 +260,6 @@ func retrieveAudioFormatIDs(formats []goutubedl.Format, allowed map[string]bool)
 			continue
 		}
 		if isAudioOnly(f.VCodec, f.ACodec) {
-			filesize := f.Filesize
-			if filesize == 0 {
-				filesize = f.FilesizeApprox
-			}
 			audioFormats = append(audioFormats, AudioFormatInfo{
 				FormatID:       f.FormatID,
 				ABR:            f.ABR,
@@ -259,23 +274,9 @@ func retrieveAudioFormatIDs(formats []goutubedl.Format, allowed map[string]bool)
 		return nil
 	}
 
-	// 按文件大小升序排列（最小文件优先）
-	sort.Slice(audioFormats, func(i, j int) bool {
-		sizeI := audioFormats[i].Filesize
-		if sizeI == 0 {
-			sizeI = audioFormats[i].FilesizeApprox
-		}
-		if sizeI == 0 {
-			sizeI = audioFormats[i].ABR // 无文件大小时用比特率近似
-		}
-		sizeJ := audioFormats[j].Filesize
-		if sizeJ == 0 {
-			sizeJ = audioFormats[j].FilesizeApprox
-		}
-		if sizeJ == 0 {
-			sizeJ = audioFormats[j].ABR
-		}
-		return sizeI < sizeJ
+	// 按文件大小升序排列（最小文件优先）；大小相同时保持 yt-dlp 原有顺序
+	sort.SliceStable(audioFormats, func(i, j int) bool {
+		return audioFormats[i].estimatedSize(durationSecs) < audioFormats[j].estimatedSize(durationSecs)
 	})
 
 	// 提取格式 ID 列表
@@ -330,7 +331,7 @@ func DownloadYouTubeAudioToPath(delivery *Delivery) (Parcel, error) {
 	}
 
 	// 从 goutubedl 获取的格式列表中筛选音频格式
-	formatIDs := retrieveAudioFormatIDs(result.Info.Formats, originalAudioFormatIDs(result.RawJSON))
+	formatIDs := retrieveAudioFormatIDs(result.Info.Formats, originalAudioFormatIDs(result.RawJSON), result.Info.Duration)
 	log.Infof("found %d audio format(s) for url: %s", len(formatIDs), delivery.Parcel.Url)
 
 	var downloadedResult *goutubedl.DownloadResult
