@@ -10,7 +10,7 @@
 
 ## 构建
 > * 依赖
->   * Go 1.17+
+>   * Go 1.26+
 >   * Python 2.7.5+
 >   * Docker
 >   * Packer

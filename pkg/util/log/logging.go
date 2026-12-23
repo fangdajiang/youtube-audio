@@ -93,7 +93,7 @@ func logJSON(status, msg string) {
 	}
 	jsonBytes, err := json.Marshal(&l)
 	if err != nil {
-		_, err2 := fmt.Fprintf(os.Stderr, msg)
+		_, err2 := fmt.Fprint(os.Stderr, msg)
 		if err2 != nil {
 			fmt.Printf("Error2: %v\n", err)
 		}

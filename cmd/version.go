@@ -33,7 +33,7 @@ ya version --output json
 		case "json":
 			m, err := json.Marshal(yaVer)
 			if err != nil {
-				_, err2 := fmt.Fprintf(os.Stderr, err.Error())
+				_, err2 := fmt.Fprint(os.Stderr, err.Error())
 				if err2 != nil {
 					fmt.Printf("Error2: %v\n", err)
 				}
