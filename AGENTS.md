@@ -8,8 +8,8 @@
 
 ## 构建、测试与本地开发
 - `go build -o bin/ya main.go`：生成本地可执行文件；如在 Apple Silicon 上交叉编译请附加 `CGO_ENABLED=0 GOOS=linux GOARCH=amd64`，同时确认 `yt-dlp` 已安装在 `$PATH`。
-- `go run main.go run -m latest`：拉取订阅播放列表最近的音轨；改用 `-m single <youtube-url>` 针对单条视频，开发调试时可结合 `--limit` 减少请求量。
-- `go test ./...`：覆盖 `pkg/` 全部单元测试，是提交前的最低要求；如修改外部依赖适配层，请补充 mock，确保 CI 不依赖真实 Telegram 或 OSS。
+- `go run main.go run -m latest`：拉取订阅播放列表最近的音轨；改用 `-m single <youtube-url>` 针对单条视频，开发调试时用它减少请求量。
+- `go test ./...`：覆盖 `pkg/` 全部单元测试，是提交前的最低要求；如修改外部依赖适配层，请补充 mock，确保 CI 不依赖真实 Telegram 或 OSS。现状：`pkg/handler` 的测试在 `init()` 里读取 OSS，本地运行需要有效的阿里云凭证。
 - `docker build -t youtube-audio:latest -f Dockerfile .`：构建与生产一致的镜像，可用于部署或回归测试；若计划推送镜像，请先执行 `packer build deploy/packer/local.json` 完成内置依赖写入。
 
 ## 代码风格与命名规范
